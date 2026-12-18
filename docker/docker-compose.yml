@@ -1,0 +1,15 @@
+services:
+  pulseras-bridge:
+    build: .
+    ports:
+      - "5000:5000"   # RS485_PORT: por aqui se conectan todos los DTWONDER
+      - "5001:5001"   # ADMIN_PORT: registro de placas (POST /registrar, GET /placas)
+    environment:
+      - RS485_PORT=5000
+      - ADMIN_PORT=5001
+      - ADMIN_TOKEN=cambia-esto-por-un-token-secreto
+      - API_URL=https://panel2.modularbox.com/safey-panel/save-rfid-access
+      - DB_PATH=/data/placas_db.json
+    volumes:
+      - ./data:/data  # para que la base de datos sobreviva a reinicios/redeploys
+    restart: unless-stopped

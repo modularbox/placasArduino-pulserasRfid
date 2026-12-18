@@ -1,0 +1,491 @@
+diff --git a/index.php b/index.php
+index 3d9d021..a2afffd 100644
+--- a/index.php
++++ b/index.php
+@@ -1604,14 +1604,57 @@ if (usuarioCorrecto($con)) {
+       ];
+     });
+ 
+-    $router->get('asignacionpulseras', function () {
++    /* Asignacion de pulseras (nivel 1: elegir el usuario) */
++    $router->get('asignacionpulseras', function () use ($db) {
++      // Quien solo puede ver un usuario entra directamente en el suyo
++      $permiso = intval($_SESSION['permisossession']);
++      if ($permiso != 1) {
++        $ids = array_unique(array_filter(explode(',', getIdsUsersFromAdminOrSubAdmin($db, $permiso, intval($_SESSION['idUser'])))));
++        if (count($ids) <= 1) {
++          return [
++            'cards' => ['views/partials/pulseras/card_alta_personas.php'],
++            'pages' => [
++              ['title' => 'Asignación de Pulseras'],
++            ],
++            'config' => [
++              'idUsuarioPulseras' => intval(reset($ids) ?: $_SESSION['idUser']),
++            ]
++          ];
++        }
++      }
+       return [
+-        'cards' => ['views/partials/pulseras/card_alta_personas.php'],
++        'cards' => ['views/partials/pulseras/card_usuarios_pulseras.php'],
+         'pages' => [
+           ['title' => 'Asignación de Pulseras'],
+         ],
+       ];
+     });
++    /* Asignacion de pulseras de UN usuario (nivel 2) */
++    $router->get('asignacionpulseras/:idUsuarioPulseras', function ($idUsuarioPulseras) use ($db) {
++      $idUsuarioPulseras = intval($idUsuarioPulseras);
++      $permiso = intval($_SESSION['permisossession']);
++      if ($permiso != 1) {
++        $ids = explode(',', getIdsUsersFromAdminOrSubAdmin($db, $permiso, intval($_SESSION['idUser'])));
++        if (!in_array((string)$idUsuarioPulseras, $ids, true)) {
++          return '404';
++        }
++      }
++      $usuarioRow = $db->query("SELECT nombre FROM usuarios WHERE id = $idUsuarioPulseras AND guardado = 's' AND borrado = 'n' LIMIT 1");
++      if (count($usuarioRow) == 0) {
++        return '404';
++      }
++      return [
++        'cards' => ['views/partials/pulseras/card_alta_personas.php'],
++        'pages' => [
++          ['path' => 'asignacionpulseras', 'title' => 'Asignación de Pulseras'],
++          ['title' => $usuarioRow[0]['nombre']]
++        ],
++        'config' => [
++          'idUsuarioPulseras' => $idUsuarioPulseras,
++          'nombreUsuarioPulseras' => $usuarioRow[0]['nombre'],
++        ]
++      ];
++    });
+ 
+ 
+     /* Pista Padel */
+diff --git a/views/partials/pulseras/card_alta_personas.php b/views/partials/pulseras/card_alta_personas.php
+index bb2a7d6..1f88fc5 100755
+--- a/views/partials/pulseras/card_alta_personas.php
++++ b/views/partials/pulseras/card_alta_personas.php
+@@ -1,24 +1,22 @@
+ <?php
+ /**
+- * Asignación de pulseras (RFID) a personas: elegir usuario, asignar y buscar/quitar pulseras.
++ * Nivel 2 de "Asignación pulseras": asignar, buscar y quitar las pulseras de UN usuario.
++ * El usuario se elige antes en card_usuarios_pulseras.php y el router (index.php) ya
++ * ha comprobado que la sesión puede verlo.
+  *
+  * El formulario y la tabla están en contenido_asignacion_pulseras.php, que se
+- * vuelve a pedir (adminajax 234) cada vez que se cambia de usuario o se
+- * asigna/quita una pulsera.
++ * vuelve a pedir (adminajax 234) cada vez que se asigna o se quita una pulsera.
+  *
+  * Asignar/quitar van por fetch() contra la API de server_panel
+  * (/pulseras-panel): este archivo se incluye dentro de la plantilla del
+  * panel, que ya ha mandado cabeceras HTTP, asi que no puede redirigir.
+  *
+  * @var DB $db
+- * @var int $idUser
+- * @var int $permission
++ * @var int $idUsuarioPulseras
++ * @var ?string $nombreUsuarioPulseras sin valor si la sesión solo puede ver un usuario
+  */
+ 
+-// El router cambia «Todos» (0) por el usuario de la sesión: aquí «Todos» se respeta
+-if ($permission == 1 && ($_SESSION['usuarioSafeyList'] ?? '0') == '0') {
+-  $idUser = 0;
+-}
++$idUser = $idUsuarioPulseras;
+ $filter = [
+   'idUser' => $idUser,
+   'routeTable' => 'views/partials/pulseras/contenido_asignacion_pulseras',
+@@ -31,7 +29,6 @@ $filter = [
+     numeroPrecinto: '',
+     rfidSeleccionado: '',
+     enviando: false,
+-    peticion: 0,
+ 
+     iniciarTabla() {
+       const idTabla = 'table_asignacion_pulseras';
+@@ -44,7 +41,7 @@ $filter = [
+       const tabla = $(`#${idTabla}`).DataTable();
+       const precinto = tabla.column(buscarColumna('precinto'));
+       $(`#buscador${idTabla}`).off('keyup input').on('input', function() {
+-        const texto = this.value.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
++        const texto = this.value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+         if (/^\d{1,3}$/.test(texto)) {
+           tabla.search('');
+           precinto.search(`^(0*${parseInt(texto, 10)}|${texto}\\d*)$`, true, false).draw();
+@@ -57,10 +54,8 @@ $filter = [
+ 
+     async recargar() {
+       const contenedor = document.getElementById('contenido_asignacion_pulseras');
+-      const peticion = ++this.peticion;
+       mostrarRecargarTabla('table_asignacion_pulseras');
+       const html = await postadmin(234, this.filter, contenedor.id, true);
+-      if (peticion !== this.peticion) return; // ya se ha elegido otro usuario
+       if (!html || html === 'n') {
+         alert('No se han podido cargar las pulseras. Recarga la página.');
+         return;
+@@ -132,31 +127,18 @@ $filter = [
+     <div class="card-title">
+       <h3 class="card-title align-items-start flex-column">
+         <span class="card-label font-weight-bolder text-dark">Asignación de Pulseras</span>
+-        <span class="text-muted mt-3 font-weight-bold font-size-sm">Elige la persona y el número de precinto de su pulsera</span>
++        <span class="text-muted mt-3 font-weight-bold font-size-sm"><?= htmlspecialchars($nombreUsuarioPulseras ?? 'Elige la persona y el número de precinto de su pulsera') ?></span>
+       </h3>
+     </div>
+-  </div>
+-  <div class="card-body">
+-    <?php if (in_array($permission, [1, 4, 5])) : ?>
+-      <div class="bg-light-primary px-3 rounded-xl border border-light row align-items-end mb-5">
+-        <div class="col-12 col-md-6 col-lg-4 my-2">
+-          <label class="font-weight-bolder text-dark-75 mb-1">Usuario:</label>
+-          <select class="form-control border-0 shadow-sm selectpicker" data-size="7" data-live-search="true" data-live-search-normalize="true"
+-            x-model.number="filter.idUser" @change="recargar()">
+-            <option value="0">Todos</option>
+-            <?php
+-            if ($permission == 1) {
+-              loadOptionsUserDefault($db, $idUser, $permission);
+-            } else {
+-              $idsUsers = getIdsUsersFromAdminOrSubAdmin($db, $permission, intval($_SESSION['idUser']));
+-              if ($idsUsers != '') loadOptionsUserAdminOrSubAdminDefault($db, $idUser, $idsUsers);
+-            }
+-            ?>
+-          </select>
+-        </div>
++    <?php if (isset($nombreUsuarioPulseras)) : ?>
++      <div class="card-toolbar">
++        <a class="btn btn-sm btn-light-primary font-weight-bolder d-inline-flex align-items-center" href="index.php?path=asignacionpulseras">
++          <i class="flaticon2-back icon-nm"></i> Volver
++        </a>
+       </div>
+     <?php endif; ?>
+-
++  </div>
++  <div class="card-body">
+     <div id="contenido_asignacion_pulseras">
+       <?php include $filter['routeTable'] . '.php'; ?>
+     </div>
+diff --git a/views/partials/pulseras/card_usuarios_pulseras.php b/views/partials/pulseras/card_usuarios_pulseras.php
+new file mode 100644
+index 0000000..5ff0e7a
+--- /dev/null
++++ b/views/partials/pulseras/card_usuarios_pulseras.php
+@@ -0,0 +1,108 @@
++<?php
++/**
++ * Nivel 1 de "Asignación pulseras": elegir el usuario. Al pulsar en uno se abre
++ * asignacionpulseras/<id> (card_alta_personas.php) con sus personas y pulseras.
++ *
++ * @var DB $db
++ * @var int $permission
++ */
++require_once 'views/partials/pulseras/texto_buscable.php';
++$table = 'table_usuarios_pulseras';
++$filtroUsuarios = '(u.permisos = 1 OR u.permisos = 2)';
++if ($permission != 1) {
++  $idsUsers = getIdsUsersFromAdminOrSubAdmin($db, $permission, intval($_SESSION['idUser']));
++  $filtroUsuarios = 'u.id IN (' . ($idsUsers != '' ? $idsUsers : intval($_SESSION['idUser'])) . ')';
++}
++$usuariosPulseras = $db->query("SELECT u.id, u.nombre,
++    COALESCE(per.total, 0) AS totalPersonas,
++    COALESCE(pul.total, 0) AS totalPulseras
++  FROM usuarios u
++  LEFT JOIN (
++    SELECT idusuario, COUNT(*) AS total FROM safey_accesos
++    WHERE borrado = 'n' AND guardado = 's' GROUP BY idusuario
++  ) per ON per.idusuario = u.id
++  LEFT JOIN (
++    SELECT p.idusuario, COUNT(*) AS total
++    FROM rfid_pulseras_asignaciones asg
++    JOIN safey_accesos p ON p.id = asg.id_persona
++    WHERE asg.fecha_hasta IS NULL GROUP BY p.idusuario
++  ) pul ON pul.idusuario = u.id
++  WHERE u.borrado = 'n' AND u.guardado = 's' AND $filtroUsuarios
++  ORDER BY u.nombre;");
++?>
++<script>
++  const storeUsuariosPulseras = {
++    iniciarTabla() {
++      // Primero los usuarios que ya tienen pulseras
++      loadTable('<?= $table ?>', [null, 45, 15, 20, 20], [[3, 'desc'], [1, 'asc']], 50, true);
++      const tabla = $('#<?= $table ?>').DataTable();
++      $('#buscador<?= $table ?>').off('keyup input').on('input', function() {
++        tabla.search(this.value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()).draw();
++      });
++    }
++  };
++</script>
++<div class="card card-custom gutter-b" data-card="true" x-data="storeUsuariosPulseras" x-init="$nextTick(() => iniciarTabla())">
++  <div class="card-header">
++    <div class="card-title">
++      <h3 class="card-title align-items-start flex-column">
++        <span class="card-label font-weight-bolder text-dark">Asignación de Pulseras</span>
++        <span class="text-muted mt-3 font-weight-bold font-size-sm">Elige el usuario para ver y asignar sus pulseras</span>
++      </h3>
++    </div>
++  </div>
++  <div class="card-body">
++    <div class="bg-light-primary px-3 rounded-xl border border-light row align-items-end">
++      <div class="col-12 col-md-6 col-lg-3 my-2">
++        <label class="font-weight-bolder text-dark-75 mb-1">Buscador:</label>
++        <div class="input-icon">
++          <input type="search" class="form-control form-control-sm border-0 shadow-sm" placeholder="Usuario..." id="buscador<?= $table ?>" />
++          <span>
++            <i class="flaticon2-search-1 text-muted"></i>
++          </span>
++        </div>
++      </div>
++    </div>
++
++    <div class="table-responsive">
++      <div class="blockUI blockMsg blockElement cargadorBloque">
++        <div class="blockui" id="cargando<?= $table ?>">
++          <span>Cargando...</span>
++          <span class="spinner spinner-loader spinner-primary ml-2"></span>
++        </div>
++      </div>
++      <table class="table table-head-custom table-vertical-center" id="<?= $table ?>" style="visibility: hidden; width: 100%">
++        <thead>
++          <tr>
++            <?php foreach (['', 'Usuario', 'Personas', 'Pulseras asignadas', 'Acciones'] as $th) : ?>
++              <th><?= $th ?></th>
++            <?php endforeach; ?>
++          </tr>
++        </thead>
++        <tbody>
++          <?php foreach ($usuariosPulseras as $fila) :
++            $href = 'index.php?path=asignacionpulseras/' . (int)$fila['id'];
++            $clic = "class='clickable' onclick='cargaLocation(\"$href\");'";
++            $nombreBuscable = htmlspecialchars(textoBuscable($fila['nombre']), ENT_QUOTES);
++          ?>
++            <tr>
++              <td></td>
++              <td <?= $clic ?> data-order="<?= $nombreBuscable ?>" data-search="<?= $nombreBuscable ?>"><a href="<?= $href ?>"><?= htmlspecialchars((string)$fila['nombre']) ?></a></td>
++              <td <?= $clic ?> data-search=""><?= (int)$fila['totalPersonas'] ?></td>
++              <td <?= $clic ?> data-search="" data-order="<?= (int)$fila['totalPulseras'] ?>">
++                <?php if ($fila['totalPulseras'] > 0) : ?>
++                  <span class="label label-lg label-light-primary label-inline font-weight-bolder"><?= (int)$fila['totalPulseras'] ?></span>
++                <?php else : ?>
++                  0
++                <?php endif; ?>
++              </td>
++              <td data-search="">
++                <a class="btn btn-sm btn-light-primary font-weight-bolder" href="<?= $href ?>">Ver pulseras</a>
++              </td>
++            </tr>
++          <?php endforeach; ?>
++        </tbody>
++      </table>
++    </div>
++  </div>
++</div>
+diff --git a/views/partials/pulseras/contenido_asignacion_pulseras.php b/views/partials/pulseras/contenido_asignacion_pulseras.php
+index 75ec220..452a204 100644
+--- a/views/partials/pulseras/contenido_asignacion_pulseras.php
++++ b/views/partials/pulseras/contenido_asignacion_pulseras.php
+@@ -8,111 +8,83 @@
+  * (la pegatina, tabla rfid_pulseras_precintos).
+  *
+  * @var DB $db
+- * @var int $idUser 0 = Todos
++ * @var int $idUser comprobado por el router (index.php) o por sanearPost234() (adminajax)
+  */
+-
+-// El permiso y los usuarios permitidos salen de la sesión, nunca del navegador
+-$permisoSesion = intval($_SESSION['permisossession'] ?? 0);
++require_once 'views/partials/pulseras/texto_buscable.php';
+ $idUser = intval($idUser);
+-if ($permisoSesion === 1) {
+-  $_SESSION['usuarioSafeyList'] = $idUser; // se recuerda como en Nodos y Gestión accesos
+-  $filtroUsuario = $idUser > 0 ? "p.idusuario = $idUser" : '1 = 1';
+-} else {
+-  $idUserSesion = intval($_SESSION['idUser'] ?? 0);
+-  $permitidos = array_filter(array_map('intval', explode(',', getIdsUsersFromAdminOrSubAdmin($db, $permisoSesion, $idUserSesion))));
+-  if (!$permitidos) $permitidos = [$idUserSesion];
+-  $filtroUsuario = in_array($idUser, $permitidos, true) ? "p.idusuario = $idUser" : 'p.idusuario IN (' . implode(',', $permitidos) . ')';
+-}
+-// Con «Todos» solo se busca y se quita: para asignar hay que elegir antes el usuario
+-$puedeAsignar = $permisoSesion !== 1 || $idUser > 0;
+ 
+ $nombreCompleto = fn ($fila) => mb_convert_case(mb_strtolower(trim($fila['nombre'] . ' ' . ($fila['apellidos'] ?? '')), 'UTF-8'), MB_CASE_TITLE, 'UTF-8');
+ $tresCifras = fn ($numero) => str_pad((string)$numero, 3, '0', STR_PAD_LEFT);
+-// Sin acentos y en minúsculas: para ordenar (Álvaro con la A) y buscar («perez» encuentra «Pérez»)
+-$sinAcentos = fn ($texto) => strtr(mb_strtolower(trim((string)$texto), 'UTF-8'), [
+-  'á' => 'a', 'à' => 'a', 'â' => 'a', 'ã' => 'a', 'ä' => 'a', 'é' => 'e', 'è' => 'e', 'ê' => 'e', 'ë' => 'e',
+-  'í' => 'i', 'ì' => 'i', 'î' => 'i', 'ï' => 'i', 'ó' => 'o', 'ò' => 'o', 'ô' => 'o', 'õ' => 'o', 'ö' => 'o',
+-  'ú' => 'u', 'ù' => 'u', 'û' => 'u', 'ü' => 'u', 'ñ' => 'n', 'ç' => 'c',
+-]);
+ $e = fn ($texto) => htmlspecialchars((string)$texto, ENT_QUOTES);
+ 
+ $asignacionesActivas = $db->query("SELECT
+     asg.id_persona, asg.llavepinserial, asg.fecha_desde,
+     p.nombre, p.apellidos,
+-    u.nombre AS nombreUsuario,
+     pr.numero_precinto
+   FROM rfid_pulseras_asignaciones asg
+   JOIN safey_accesos p ON p.id = asg.id_persona
+-  LEFT JOIN usuarios u ON u.id = p.idusuario
+   LEFT JOIN rfid_pulseras_precintos pr ON pr.rfid = asg.llavepinserial
+-  WHERE asg.fecha_hasta IS NULL AND $filtroUsuario
++  WHERE asg.fecha_hasta IS NULL AND p.idusuario = $idUser
+   ORDER BY p.nombre;");
+-$variosUsuarios = count(array_unique(array_column($asignacionesActivas, 'nombreUsuario'))) > 1;
+ 
+-if ($puedeAsignar) {
+-  $titularPorRfid = [];
+-  $precintoPorPersona = [];
+-  foreach ($asignacionesActivas as $a) {
+-    $titularPorRfid[$a['llavepinserial']] = 'la lleva ' . $nombreCompleto($a);
+-    if ($a['numero_precinto'] !== null) {
+-      $precintoPorPersona[(int)$a['id_persona']] = $tresCifras($a['numero_precinto']);
+-    }
++$titularPorRfid = [];
++$precintoPorPersona = [];
++foreach ($asignacionesActivas as $a) {
++  $titularPorRfid[$a['llavepinserial']] = 'la lleva ' . $nombreCompleto($a);
++  if ($a['numero_precinto'] !== null) {
++    $precintoPorPersona[(int)$a['id_persona']] = $tresCifras($a['numero_precinto']);
+   }
+-  // Pulseras que lleva alguien de otro usuario: se avisa sin decir quién
+-  $enUso = $db->query("SELECT asg.llavepinserial FROM rfid_pulseras_asignaciones asg WHERE asg.fecha_hasta IS NULL AND asg.id_persona IS NOT NULL;");
+-  foreach ($enUso as $u) {
+-    $titularPorRfid[$u['llavepinserial']] ??= 'en uso en otro usuario';
+-  }
+-  $precintos = $db->query("SELECT numero_precinto, rfid FROM rfid_pulseras_precintos ORDER BY numero_precinto;");
+-  $personas = $db->query("SELECT p.id, p.nombre, p.apellidos, p.dni
+-    FROM safey_accesos p
+-    WHERE p.borrado = 'n' AND p.guardado = 's' AND $filtroUsuario
+-    ORDER BY p.nombre, p.apellidos;");
+ }
++// Pulseras que lleva alguien de otro usuario: se avisa sin decir quién
++$enUso = $db->query("SELECT asg.llavepinserial FROM rfid_pulseras_asignaciones asg WHERE asg.fecha_hasta IS NULL AND asg.id_persona IS NOT NULL;");
++foreach ($enUso as $u) {
++  $titularPorRfid[$u['llavepinserial']] ??= 'en uso en otro usuario';
++}
++$precintos = $db->query("SELECT numero_precinto, rfid FROM rfid_pulseras_precintos ORDER BY numero_precinto;");
++$personas = $db->query("SELECT p.id, p.nombre, p.apellidos, p.dni
++  FROM safey_accesos p
++  WHERE p.borrado = 'n' AND p.guardado = 's' AND p.idusuario = $idUser
++  ORDER BY p.nombre, p.apellidos;");
+ ?>
+ 
+-<?php if ($puedeAsignar) : ?>
+-  <form @submit.prevent="asignarPulsera()">
+-    <div class="row align-items-end">
+-      <div class="col-md-5 form-group">
+-        <label class="font-weight-bold">Persona:</label>
+-        <select class="form-control selectpicker" data-live-search="true" data-live-search-normalize="true"
+-          data-size="8" x-model="idPersona">
+-          <option value="">Escribe o elige una persona...</option>
+-          <?php foreach ($personas as $p) :
+-            $textoPersona = $nombreCompleto($p);
+-            if (!empty($p['dni'])) {
+-              $textoPersona .= ' · ' . $p['dni'];
+-            }
+-            $precintoActual = $precintoPorPersona[(int)$p['id']] ?? '';
+-          ?>
+-            <option value="<?= (int)$p['id'] ?>" <?= $precintoActual !== '' ? 'data-subtext="(ya lleva la ' . $precintoActual . ')"' : '' ?>><?= $e($textoPersona) ?></option>
+-          <?php endforeach; ?>
+-        </select>
+-      </div>
+-      <div class="col-md-3 form-group">
+-        <label class="font-weight-bold">Nº de precinto (pegatina):</label>
+-        <select class="form-control selectpicker" data-live-search="true" data-size="8"
+-          x-model="numeroPrecinto" @change="onPrecintoChange($event.target)">
+-          <option value="">Escribe o elige...</option>
+-          <?php foreach ($precintos as $pr) :
+-            $titular = $titularPorRfid[$pr['rfid']] ?? '';
+-          ?>
+-            <option value="<?= (int)$pr['numero_precinto'] ?>" data-rfid="<?= $e($pr['rfid']) ?>" <?= $titular !== '' ? 'data-subtext="(' . $e($titular) . ')"' : '' ?>><?= $tresCifras($pr['numero_precinto']) ?></option>
+-          <?php endforeach; ?>
+-        </select>
+-      </div>
+-      <div class="col-md-2 form-group">
+-        <button type="submit" class="btn btn-success w-100" :disabled="enviando || !idPersona || !rfidSeleccionado">Asignar</button>
+-      </div>
++<form @submit.prevent="asignarPulsera()">
++  <div class="row align-items-end">
++    <div class="col-md-5 form-group">
++      <label class="font-weight-bold">Persona:</label>
++      <select class="form-control selectpicker" data-live-search="true" data-live-search-normalize="true"
++        data-size="8" x-model="idPersona">
++        <option value="">Escribe o elige una persona...</option>
++        <?php foreach ($personas as $p) :
++          $textoPersona = $nombreCompleto($p);
++          if (!empty($p['dni'])) {
++            $textoPersona .= ' · ' . $p['dni'];
++          }
++          $precintoActual = $precintoPorPersona[(int)$p['id']] ?? '';
++        ?>
++          <option value="<?= (int)$p['id'] ?>" <?= $precintoActual !== '' ? 'data-subtext="(ya lleva la ' . $precintoActual . ')"' : '' ?>><?= $e($textoPersona) ?></option>
++        <?php endforeach; ?>
++      </select>
+     </div>
+-    <div class="text-muted font-size-sm" x-show="rfidSeleccionado" x-cloak>
+-      Código de la pulsera: <span x-text="rfidSeleccionado"></span>
++    <div class="col-md-3 form-group">
++      <label class="font-weight-bold">Nº de precinto (pegatina):</label>
++      <select class="form-control selectpicker" data-live-search="true" data-size="8"
++        x-model="numeroPrecinto" @change="onPrecintoChange($event.target)">
++        <option value="">Escribe o elige...</option>
++        <?php foreach ($precintos as $pr) :
++          $titular = $titularPorRfid[$pr['rfid']] ?? '';
++        ?>
++          <option value="<?= (int)$pr['numero_precinto'] ?>" data-rfid="<?= $e($pr['rfid']) ?>" <?= $titular !== '' ? 'data-subtext="(' . $e($titular) . ')"' : '' ?>><?= $tresCifras($pr['numero_precinto']) ?></option>
++        <?php endforeach; ?>
++      </select>
+     </div>
+-  </form>
+-<?php else : ?>
+-  <div class="text-muted font-weight-bold mb-5">Para asignar una pulsera, elige antes el usuario.</div>
+-<?php endif; ?>
++    <div class="col-md-2 form-group">
++      <button type="submit" class="btn btn-success w-100" :disabled="enviando || !idPersona || !rfidSeleccionado">Asignar</button>
++    </div>
++  </div>
++  <div class="text-muted font-size-sm" x-show="rfidSeleccionado" x-cloak>
++    Código de la pulsera: <span x-text="rfidSeleccionado"></span>
++  </div>
++</form>
+ 
+ <hr>
+ 
+@@ -141,7 +113,6 @@ if ($puedeAsignar) {
+     <thead>
+       <tr>
+         <th></th>
+-        <?php if ($variosUsuarios) : ?><th data-columna="usuario">Usuario</th><?php endif; ?>
+         <th data-columna="nombre">Nombre</th>
+         <th data-columna="apellidos">Apellidos</th>
+         <th data-columna="precinto">Precinto</th>
+@@ -157,11 +128,8 @@ if ($puedeAsignar) {
+       ?>
+         <tr>
+           <td></td>
+-          <?php if ($variosUsuarios) : ?>
+-            <td data-order="<?= $e($sinAcentos($a['nombreUsuario'])) ?>" data-search="<?= $e($sinAcentos($a['nombreUsuario'])) ?>"><?= $e($a['nombreUsuario'] ?? '-') ?></td>
+-          <?php endif; ?>
+-          <td data-order="<?= $e($sinAcentos($a['nombre'])) ?>" data-search="<?= $e($sinAcentos($a['nombre'])) ?>"><?= $e($a['nombre']) ?></td>
+-          <td data-order="<?= $e($sinAcentos($a['apellidos'])) ?>" data-search="<?= $e($sinAcentos($a['apellidos'])) ?>"><?= $e($a['apellidos'] ?? '-') ?></td>
++          <td data-order="<?= $e(textoBuscable($a['nombre'])) ?>" data-search="<?= $e(textoBuscable($a['nombre'])) ?>"><?= $e($a['nombre']) ?></td>
++          <td data-order="<?= $e(textoBuscable($a['apellidos'])) ?>" data-search="<?= $e(textoBuscable($a['apellidos'])) ?>"><?= $e($a['apellidos'] ?? '-') ?></td>
+           <td class="font-weight-bolder" data-order="<?= (int)($a['numero_precinto'] ?? 99999) ?>" data-search="<?= $precinto ?>"><?= $precinto ?></td>
+           <td><?= $e($a['llavepinserial']) ?></td>
+           <td data-order="<?= $e($a['fecha_desde']) ?>" data-search="<?= $desde ?>"><?= $desde ?></td>
+diff --git a/views/partials/pulseras/texto_buscable.php b/views/partials/pulseras/texto_buscable.php
+new file mode 100644
+index 0000000..87dd703
+--- /dev/null
++++ b/views/partials/pulseras/texto_buscable.php
+@@ -0,0 +1,10 @@
++<?php
++/** Texto en minúsculas y sin acentos, para ordenar (Álvaro con la A) y buscar («perez» encuentra «Pérez»). */
++function textoBuscable(?string $texto): string
++{
++  return strtr(mb_strtolower(trim((string)$texto), 'UTF-8'), [
++    'á' => 'a', 'à' => 'a', 'â' => 'a', 'ã' => 'a', 'ä' => 'a', 'é' => 'e', 'è' => 'e', 'ê' => 'e', 'ë' => 'e',
++    'í' => 'i', 'ì' => 'i', 'î' => 'i', 'ï' => 'i', 'ó' => 'o', 'ò' => 'o', 'ô' => 'o', 'õ' => 'o', 'ö' => 'o',
++    'ú' => 'u', 'ù' => 'u', 'û' => 'u', 'ü' => 'u', 'ñ' => 'n', 'ç' => 'c',
++  ]);
++}

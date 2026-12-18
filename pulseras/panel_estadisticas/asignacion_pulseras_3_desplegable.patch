@@ -1,0 +1,80 @@
+diff --git a/views/partials/pulseras/card_usuarios_pulseras.php b/views/partials/pulseras/card_usuarios_pulseras.php
+index 5ff0e7a..6ffdbff 100644
+--- a/views/partials/pulseras/card_usuarios_pulseras.php
++++ b/views/partials/pulseras/card_usuarios_pulseras.php
+@@ -1,7 +1,7 @@
+ <?php
+ /**
+- * Nivel 1 de "Asignación pulseras": elegir el usuario. Al pulsar en uno se abre
+- * asignacionpulseras/<id> (card_alta_personas.php) con sus personas y pulseras.
++ * Nivel 1 de "Asignación pulseras": elegir el usuario. Al elegirlo en el desplegable
++ * (se puede escribir) o pulsarlo en la tabla se abre asignacionpulseras/<id> (card_alta_personas.php) con sus personas y pulseras.
+  *
+  * @var DB $db
+  * @var int $permission
+@@ -35,10 +35,12 @@ $usuariosPulseras = $db->query("SELECT u.id, u.nombre,
+     iniciarTabla() {
+       // Primero los usuarios que ya tienen pulseras
+       loadTable('<?= $table ?>', [null, 45, 15, 20, 20], [[3, 'desc'], [1, 'asc']], 50, true);
+-      const tabla = $('#<?= $table ?>').DataTable();
+-      $('#buscador<?= $table ?>').off('keyup input').on('input', function() {
+-        tabla.search(this.value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()).draw();
+-      });
++      // Al volver con la flecha del navegador, el desplegable no debe quedarse con el usuario anterior
++      window.addEventListener('pageshow', () => $('#usuario<?= $table ?>').selectpicker('val', ''));
++    },
++
++    abrirUsuario(idUsuario) {
++      if (idUsuario) cargaLocation('index.php?path=asignacionpulseras/' + idUsuario);
+     }
+   };
+ </script>
+@@ -54,13 +56,15 @@ $usuariosPulseras = $db->query("SELECT u.id, u.nombre,
+   <div class="card-body">
+     <div class="bg-light-primary px-3 rounded-xl border border-light row align-items-end">
+       <div class="col-12 col-md-6 col-lg-3 my-2">
+-        <label class="font-weight-bolder text-dark-75 mb-1">Buscador:</label>
+-        <div class="input-icon">
+-          <input type="search" class="form-control form-control-sm border-0 shadow-sm" placeholder="Usuario..." id="buscador<?= $table ?>" />
+-          <span>
+-            <i class="flaticon2-search-1 text-muted"></i>
+-          </span>
+-        </div>
++        <label class="font-weight-bolder text-dark-75 mb-1">Usuario:</label>
++        <select class="form-control border-0 shadow-sm selectpicker" id="usuario<?= $table ?>" data-size="8"
++          data-live-search="true" data-live-search-normalize="true" data-none-results-text="Ningún usuario con {0}"
++          @change="abrirUsuario($event.target.value)">
++          <option value="">Escribe o elige un usuario...</option>
++          <?php foreach ($usuariosPulseras as $fila) : ?>
++            <option value="<?= (int)$fila['id'] ?>"><?= htmlspecialchars((string)$fila['nombre']) ?></option>
++          <?php endforeach; ?>
++        </select>
+       </div>
+     </div>
+ 
+@@ -83,20 +87,20 @@ $usuariosPulseras = $db->query("SELECT u.id, u.nombre,
+           <?php foreach ($usuariosPulseras as $fila) :
+             $href = 'index.php?path=asignacionpulseras/' . (int)$fila['id'];
+             $clic = "class='clickable' onclick='cargaLocation(\"$href\");'";
+-            $nombreBuscable = htmlspecialchars(textoBuscable($fila['nombre']), ENT_QUOTES);
++            $nombreOrden = htmlspecialchars(textoBuscable($fila['nombre']), ENT_QUOTES);
+           ?>
+             <tr>
+               <td></td>
+-              <td <?= $clic ?> data-order="<?= $nombreBuscable ?>" data-search="<?= $nombreBuscable ?>"><a href="<?= $href ?>"><?= htmlspecialchars((string)$fila['nombre']) ?></a></td>
+-              <td <?= $clic ?> data-search=""><?= (int)$fila['totalPersonas'] ?></td>
+-              <td <?= $clic ?> data-search="" data-order="<?= (int)$fila['totalPulseras'] ?>">
++              <td <?= $clic ?> data-order="<?= $nombreOrden ?>"><a href="<?= $href ?>"><?= htmlspecialchars((string)$fila['nombre']) ?></a></td>
++              <td <?= $clic ?>><?= (int)$fila['totalPersonas'] ?></td>
++              <td <?= $clic ?> data-order="<?= (int)$fila['totalPulseras'] ?>">
+                 <?php if ($fila['totalPulseras'] > 0) : ?>
+                   <span class="label label-lg label-light-primary label-inline font-weight-bolder"><?= (int)$fila['totalPulseras'] ?></span>
+                 <?php else : ?>
+                   0
+                 <?php endif; ?>
+               </td>
+-              <td data-search="">
++              <td>
+                 <a class="btn btn-sm btn-light-primary font-weight-bolder" href="<?= $href ?>">Ver pulseras</a>
+               </td>
+             </tr>

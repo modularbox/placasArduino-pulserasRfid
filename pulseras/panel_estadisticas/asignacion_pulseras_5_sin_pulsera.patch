@@ -1,0 +1,199 @@
+diff --git a/views/partials/pulseras/card_alta_personas.php b/views/partials/pulseras/card_alta_personas.php
+index 78d4ed8..cd0a461 100755
+--- a/views/partials/pulseras/card_alta_personas.php
++++ b/views/partials/pulseras/card_alta_personas.php
+@@ -28,20 +28,69 @@ $filter = [
+     idPersona: '',
+     numeroPrecinto: '',
+     rfidSeleccionado: '',
++    mostrar: 'con',
+     enviando: false,
+ 
+     iniciarTabla() {
++      this.ponerMostrar(this.mostrar);
++      this.montarTabla();
++      this.filtrarTabla();
++    },
++
++    // Las filas sin pulsera pueden ser más de mil: esperan en un <template> hasta que se piden
++    montarTabla() {
+       const idTabla = 'table_asignacion_pulseras';
++      const filasSinPulsera = document.getElementById('filas_sin_pulsera');
++      if (filasSinPulsera && this.mostrar !== 'con') {
++        destruirTablaDinamica(idTabla);
++        document.querySelector(`#${idTabla} tbody`).append(filasSinPulsera.content);
++        filasSinPulsera.remove();
++      }
+       const columnas = [...document.querySelectorAll(`#${idTabla} thead th`)];
+       const buscarColumna = (nombre) => columnas.findIndex((th) => th.dataset.columna === nombre);
+       loadTable(idTabla, columnas.map(() => null), [buscarColumna('nombre'), 'asc'], 50, true);
+-      $(`#${idTabla}`).DataTable().settings()[0].oLanguage.sZeroRecords = 'Esta persona no tiene ninguna pulsera asignada';
+     },
+ 
+-    // La primera columna (vacía) lleva el id de la persona en data-search
+-    buscarPersona(idPersona) {
+-      $('#table_asignacion_pulseras').DataTable().column(0)
+-        .search(idPersona ? `^persona${idPersona}$` : '', true, false).draw();
++    ponerMostrar(valor) {
++      this.mostrar = valor;
++      $('#mostrar_asignacion_pulseras').selectpicker('val', valor);
++    },
++
++    // La primera columna (vacía) lleva en data-search «con-<id>» o «sin-<id>» de la persona
++    filtrarTabla() {
++      if (this.mostrar !== 'con' && document.getElementById('filas_sin_pulsera')) this.montarTabla();
++      const idPersona = document.getElementById('persona_asignacion_pulseras').value;
++      const porPulsera = this.mostrar === 'todas' ? '' : `^${this.mostrar}-`;
++      const tabla = $('#table_asignacion_pulseras').DataTable();
++      const idioma = tabla.settings()[0].oLanguage;
++      idioma.sZeroRecords = idioma.sEmptyTable = {
++        con: 'Nadie lleva pulsera todavía',
++        sin: 'Todas las personas llevan pulsera',
++        todas: 'No hay personas registradas'
++      } [this.mostrar];
++      tabla.column(0).search(idPersona ? `-${idPersona}$` : porPulsera, true, false).draw();
++    },
++
++    onMostrarChange(valor) {
++      this.mostrar = valor;
++      $('#persona_asignacion_pulseras').selectpicker('val', '');
++      this.filtrarTabla();
++    },
++
++    // Si la persona elegida no es de las que se están mostrando, «Mostrar» cambia con ella
++    onBuscadorChange(select) {
++      const pulsera = select.selectedOptions[0]?.dataset.pulsera;
++      if (pulsera && this.mostrar !== 'todas') this.ponerMostrar(pulsera);
++      this.filtrarTabla();
++    },
++
++    // Botón de la tabla: deja la persona puesta en el formulario y abre los precintos
++    elegirPrecintoPara(idPersona) {
++      this.idPersona = String(idPersona);
++      $('#persona_a_asignar').selectpicker('val', this.idPersona);
++      document.getElementById('persona_a_asignar').closest('form').scrollIntoView({ block: 'center' });
++      // Fuera de este clic: si no, Bootstrap cierra el desplegable nada más abrirlo
++      setTimeout(() => $('#precinto_a_asignar').selectpicker('toggle'), 0);
+     },
+ 
+     async recargar() {
+@@ -107,9 +156,9 @@ $filter = [
+ </script>
+ 
+ <style>
+-  /* Vacio, el tema pone a bootstrap-select un padding menor con !important
++  /* El tema pone a bootstrap-select un padding menor con !important
+      y el desplegable queda 5px mas bajo que el boton Asignar */
+-  #contenido_asignacion_pulseras form .bootstrap-select > .dropdown-toggle.bs-placeholder.btn {
++  #contenido_asignacion_pulseras form .bootstrap-select > .dropdown-toggle.btn {
+     padding: 0.65rem 1rem !important;
+   }
+ </style>
+diff --git a/views/partials/pulseras/contenido_asignacion_pulseras.php b/views/partials/pulseras/contenido_asignacion_pulseras.php
+index 9983d19..e9e7603 100644
+--- a/views/partials/pulseras/contenido_asignacion_pulseras.php
++++ b/views/partials/pulseras/contenido_asignacion_pulseras.php
+@@ -1,6 +1,6 @@
+ <?php
+ /**
+- * Formulario de asignar y tabla de asignaciones activas del usuario elegido.
++ * Formulario de asignar y tabla de las personas del usuario elegido, con y sin pulsera.
+  * Lo incluye card_alta_personas.php y lo vuelve a pedir por adminajax 234.
+  *
+  * Las personas son las mismas que se dan de alta en "Gestión accesos"
+@@ -51,13 +51,21 @@ $personasBuscador = array_map($nombreCompleto, array_column($personas, null, 'id
+ foreach ($asignacionesActivas as $a) {
+   $personasBuscador[$a['id_persona']] ??= $nombreCompleto($a);
+ }
++
++$conPulsera = array_column($asignacionesActivas, 'llavepinserial', 'id_persona');
++$personasSinPulsera = array_filter($personas, fn ($p) => !isset($conPulsera[$p['id']]));
++$opcionesMostrar = [
++  'con' => 'Con pulsera (' . count($conPulsera) . ')',
++  'sin' => 'Sin pulsera (' . count($personasSinPulsera) . ')',
++  'todas' => 'Todas (' . count($personasBuscador) . ')',
++];
+ ?>
+ 
+ <form @submit.prevent="asignarPulsera()">
+   <div class="row align-items-end">
+     <div class="col-md-5 form-group">
+       <label class="font-weight-bold">Persona:</label>
+-      <select class="form-control selectpicker" data-live-search="true" data-live-search-normalize="true"
++      <select class="form-control selectpicker" id="persona_a_asignar" data-live-search="true" data-live-search-normalize="true"
+         data-size="8" x-model="idPersona">
+         <option value="">Escribe o elige una persona...</option>
+         <?php foreach ($personas as $p) :
+@@ -73,7 +81,7 @@ foreach ($asignacionesActivas as $a) {
+     </div>
+     <div class="col-md-3 form-group">
+       <label class="font-weight-bold">Nº de precinto (pegatina):</label>
+-      <select class="form-control selectpicker" data-live-search="true" data-size="8"
++      <select class="form-control selectpicker" id="precinto_a_asignar" data-live-search="true" data-size="8"
+         x-model="numeroPrecinto" @change="onPrecintoChange($event.target)">
+         <option value="">Escribe o elige...</option>
+         <?php foreach ($precintos as $pr) :
+@@ -94,21 +102,31 @@ foreach ($asignacionesActivas as $a) {
+ 
+ <hr>
+ 
+-<h5 class="font-weight-bolder text-dark mt-6 mb-4">Asignaciones activas</h5>
++<h5 class="font-weight-bolder text-dark mt-6 mb-4" x-text="{con: 'Asignaciones activas', sin: 'Personas sin pulsera', todas: 'Todas las personas'}[mostrar]">Asignaciones activas</h5>
+ <div class="bg-light-primary px-3 rounded-xl border border-light row align-items-end">
+   <div class="col-12 col-md-6 col-lg-4 my-2">
+     <label class="font-weight-bolder text-dark-75 mb-1">Buscador:</label>
+     <select class="form-control border-0 shadow-sm selectpicker" id="persona_asignacion_pulseras" autocomplete="off" data-size="8"
+       data-live-search="true" data-live-search-normalize="true" data-none-results-text="Ninguna persona con {0}"
+-      @change="buscarPersona($event.target.value)">
++      @change="onBuscadorChange($event.target)">
+       <option value="">Todas</option>
+       <?php foreach ($personasBuscador as $idPersona => $nombrePersona) : ?>
+-        <option value="<?= (int)$idPersona ?>" <?= isset($precintoPorPersona[$idPersona]) ? 'data-subtext="(' . $precintoPorPersona[$idPersona] . ')"' : '' ?>><?= $e($nombrePersona) ?></option>
++        <option value="<?= (int)$idPersona ?>" data-pulsera="<?= isset($conPulsera[$idPersona]) ? 'con' : 'sin' ?>" <?= isset($precintoPorPersona[$idPersona]) ? 'data-subtext="(' . $precintoPorPersona[$idPersona] . ')"' : '' ?>><?= $e($nombrePersona) ?></option>
++      <?php endforeach; ?>
++    </select>
++  </div>
++  <div class="col-12 col-md-4 col-lg-2 my-2">
++    <label class="font-weight-bolder text-dark-75 mb-1">Mostrar:</label>
++    <select class="form-control border-0 shadow-sm selectpicker" id="mostrar_asignacion_pulseras" autocomplete="off"
++      @change="onMostrarChange($event.target.value)">
++      <?php foreach ($opcionesMostrar as $valor => $texto) : ?>
++        <option value="<?= $valor ?>"><?= $texto ?></option>
+       <?php endforeach; ?>
+     </select>
+   </div>
+ </div>
+-<div class="table-responsive">
++<?php // Un solo @click para «Asignar pulsera»: puede haber más de mil personas sin pulsera ?>
++<div class="table-responsive" @click="$event.target.dataset.asignar && elegirPrecintoPara($event.target.dataset.asignar)">
+   <div class="blockUI blockMsg blockElement cargadorBloque">
+     <div class="blockui" id="cargandotable_asignacion_pulseras">
+       <span>Cargando...</span>
+@@ -133,7 +151,7 @@ foreach ($asignacionesActivas as $a) {
+         $desde = date('d/m/Y H:i', strtotime($a['fecha_desde']));
+       ?>
+         <tr>
+-          <td data-search="persona<?= (int)$a['id_persona'] ?>"></td>
++          <td data-search="con-<?= (int)$a['id_persona'] ?>"></td>
+           <td data-order="<?= $e(textoBuscable($a['nombre'])) ?>"><?= $e($a['nombre']) ?></td>
+           <td data-order="<?= $e(textoBuscable($a['apellidos'])) ?>"><?= $e($a['apellidos'] ?? '-') ?></td>
+           <td class="font-weight-bolder" data-order="<?= (int)($a['numero_precinto'] ?? 99999) ?>"><?= $precinto ?></td>
+@@ -147,3 +165,18 @@ foreach ($asignacionesActivas as $a) {
+     </tbody>
+   </table>
+ </div>
++<template id="filas_sin_pulsera">
++  <?php foreach ($personasSinPulsera as $p) : ?>
++    <tr>
++      <td data-search="sin-<?= (int)$p['id'] ?>"></td>
++      <td data-order="<?= $e(textoBuscable($p['nombre'])) ?>"><?= $e($p['nombre']) ?></td>
++      <td data-order="<?= $e(textoBuscable($p['apellidos'])) ?>"><?= $e($p['apellidos'] ?? '-') ?></td>
++      <td data-order="99999">-</td>
++      <td><span class="label label-lg label-light-warning label-inline font-weight-bolder">Sin pulsera</span></td>
++      <td data-order="">-</td>
++      <td>
++        <button type="button" class="btn btn-sm btn-light-success" data-asignar="<?= (int)$p['id'] ?>">Asignar pulsera</button>
++      </td>
++    </tr>
++  <?php endforeach; ?>
++</template>

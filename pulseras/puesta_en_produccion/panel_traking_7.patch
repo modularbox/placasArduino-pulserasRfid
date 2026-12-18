@@ -1,0 +1,96 @@
+diff -ru a/views/pages/edit_nodo_new.php b/views/pages/edit_nodo_new.php
+--- a/views/pages/edit_nodo_new.php	2026-12-18 10:48:32.698922256 +0100
++++ b/views/pages/edit_nodo_new.php	2026-12-18 10:49:05.587923851 +0100
+@@ -240,6 +240,7 @@
+         include 'views/partials/nodo_safey/card_information_nodo_safey.php';
+         include "views/partials/nodo_safey/card_comunication_nodo_safey.php";
+         include 'views/partials/pulseras/card_estado_placas.php';
++        $nodoDeLaPagina = (int)$idNodo; // sus estadisticas, solo de este nodo
+         include 'views/partials/pulseras/card_estadisticas_personas.php';
+       } else if ($serviceName == "automatizacion-arduino") {
+         include 'views/partials/nodo_safey/card_information_nodo_safey.php';
+diff -ru a/views/partials/pulseras/card_estadisticas_personas.php b/views/partials/pulseras/card_estadisticas_personas.php
+--- a/views/partials/pulseras/card_estadisticas_personas.php	2026-12-18 10:48:32.685921860 +0100
++++ b/views/partials/pulseras/card_estadisticas_personas.php	2026-12-18 10:48:57.507677817 +0100
+@@ -83,6 +83,10 @@
+ );
+ $nodosGet = array_map('intval', (array)($_GET['nodos'] ?? []));
+ $nodosSeleccionados = array_values(array_intersect($nodosGet, $nodosIdsDisponibles));
++// En la ficha de un nodo, mientras no se elijan otros nodos, solo los datos de ese nodo
++if (!$nodosSeleccionados && isset($nodoDeLaPagina)) {
++  $nodosSeleccionados = [(int)$nodoDeLaPagina];
++}
+ 
+ $modoComparacionPersonas = count($personasSeleccionadas) >= 2;
+ $modoComparacionNodos = count($nodosSeleccionados) >= 2;
+@@ -111,6 +115,19 @@
+   'routeTable' => "views/partials/pulseras/$table",
+ ];
+ 
++// Grafico «por dia»: todos los dias del rango, con 0 los que no tienen pasos.
++// Cada serie va alineada con su dia (al comparar, cada una traia solo sus
++// dias con pasos y se pintaban encima de dias que no eran).
++$diasDelRango = [];
++for ($d = strtotime($filter['dateStart']); $d <= strtotime($filter['dateEnd']); $d = strtotime('+1 day', $d)) {
++  $diasDelRango[] = date('Y-m-d', $d);
++}
++$etiquetasDiasDelRango = array_map(fn($dia) => date('d/m/Y', strtotime($dia)), $diasDelRango);
++$pasosPorDiaDelRango = function (array $filas) use ($diasDelRango) {
++  $totales = array_column($filas, 'total', 'dia');
++  return array_map(fn($dia) => (int)($totales[$dia] ?? 0), $diasDelRango);
++};
++
+ // --- KPIs / graficos: agregado normal (0 o 1 seleccionados) ---
+ if (!$modoComparacionPersonas && !$modoComparacionNodos) {
+   $sqlResumen = "SELECT
+@@ -157,8 +174,8 @@
+       $sqlFiltroNodos
+     GROUP BY dia ORDER BY dia;";
+   $porDiaRows = $db->query($sqlPorDia);
+-  $porDiaEtiquetas = array_map(fn($r) => $r['dia'], $porDiaRows);
+-  $seriesPorDia = [['name' => 'Pasos', 'data' => array_map(fn($r) => (int)$r['total'], $porDiaRows)]];
++  $porDiaEtiquetas = $etiquetasDiasDelRango;
++  $seriesPorDia = [['name' => 'Pasos', 'data' => $pasosPorDiaDelRango($porDiaRows)]];
+ }
+ 
+ // --- Modo comparacion: una fila/serie por cada persona seleccionada Y,
+@@ -222,10 +239,8 @@
+         $sqlFiltroNodos
+       GROUP BY dia ORDER BY dia;";
+     $filasPd = $db->query($sqlPd);
+-    if (count($filasPd) > count($etiquetasDiaComparacion)) {
+-      $etiquetasDiaComparacion = array_map(fn($r) => $r['dia'], $filasPd);
+-    }
+-    $seriesPorDiaComparacion[] = ['name' => trim($p['nombre']), 'data' => array_map(fn($r) => (int)$r['total'], $filasPd)];
++    $etiquetasDiaComparacion = $etiquetasDiasDelRango;
++    $seriesPorDiaComparacion[] = ['name' => trim($p['nombre']), 'data' => $pasosPorDiaDelRango($filasPd)];
+   }
+ }
+ 
+@@ -275,10 +290,8 @@
+         $sqlFiltroPersonas
+       GROUP BY dia ORDER BY dia;";
+     $filasPd = $db->query($sqlPd);
+-    if (count($filasPd) > count($etiquetasDiaComparacion)) {
+-      $etiquetasDiaComparacion = array_map(fn($r) => $r['dia'], $filasPd);
+-    }
+-    $seriesPorDiaComparacion[] = ['name' => $nombreNodoSel, 'data' => array_map(fn($r) => (int)$r['total'], $filasPd)];
++    $etiquetasDiaComparacion = $etiquetasDiasDelRango;
++    $seriesPorDiaComparacion[] = ['name' => $nombreNodoSel, 'data' => $pasosPorDiaDelRango($filasPd)];
+   }
+ }
+ ?>
+diff -ru a/views/partials/pulseras/table_estadisticas_transito.php b/views/partials/pulseras/table_estadisticas_transito.php
+--- a/views/partials/pulseras/table_estadisticas_transito.php	2026-12-18 10:48:32.691922042 +0100
++++ b/views/partials/pulseras/table_estadisticas_transito.php	2026-12-18 10:49:05.584923760 +0100
+@@ -76,8 +76,8 @@
+       <td><?= htmlspecialchars($row['apellidos'] ?? '-') ?></td>
+       <td><?= nodoConMapa(nombreDeNodo((int)$row['idNodo_anterior'], $nodosPorId), $mapaNodos) ?></td>
+       <td><?= nodoConMapa(nombreDeNodo((int)$row['idNodo_actual'], $nodosPorId), $mapaNodos) ?></td>
+-      <td><?= $row['fecha_anterior'] ?></td>
+-      <td><?= $row['fecha_actual'] ?></td>
++      <td><?= date('d/m/Y H:i:s', strtotime($row['fecha_anterior'])) ?></td>
++      <td><?= date('d/m/Y H:i:s', strtotime($row['fecha_actual'])) ?></td>
+       <td><?= round($minutos, 1) ?></td>
+     </tr>
+   <?php } ?>

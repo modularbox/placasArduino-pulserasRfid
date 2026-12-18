@@ -1,0 +1,76 @@
+diff -ru a/views/partials/pulseras/card_estadisticas_personas.php b/views/partials/pulseras/card_estadisticas_personas.php
+--- a/views/partials/pulseras/card_estadisticas_personas.php	2026-10-06 12:23:13.905535631 +0200
++++ b/views/partials/pulseras/card_estadisticas_personas.php	2026-12-17 19:32:08.628181404 +0100
+@@ -295,7 +295,7 @@
+     init() {
+       // Recargar tablas visibles (paginacion/orden) con los datos que ya
+       // vinieron del servidor - esto NO filtra, solo da formato de tabla.
+-      loadTable("<?= $table ?>", [10, 8, 15, 12, 12], [0, "desc"], 50, true);
++      loadTable("<?= $table ?>", [null, 12, 10, 28, 25, 25], [1, "desc"], 50, true);
+     },
+ 
+     // Select buscable: al hacer foco/clic se ve la lista completa (como
+@@ -346,7 +346,10 @@
+     // funciona bien) hace el filtrado real, sin depender de ninguna
+     // funcion de AJAX del panel que no controlamos.
+     aplicarFiltros() {
+-      const params = new URLSearchParams();
++      // Se parte de la URL actual: sin su `path`, el panel abre la página de inicio
++      const params = new URLSearchParams(window.location.search);
++      params.delete('personas[]');
++      params.delete('nodos[]');
+       params.set('dateStart', this.filter.dateStart);
+       params.set('dateEnd', this.filter.dateEnd);
+       this.filter.personasSeleccionadas.forEach(id => params.append('personas[]', id));
+diff -ru a/views/partials/pulseras/table_estadisticas_listado.php b/views/partials/pulseras/table_estadisticas_listado.php
+--- a/views/partials/pulseras/table_estadisticas_listado.php	2026-10-06 12:23:13.905535631 +0200
++++ b/views/partials/pulseras/table_estadisticas_listado.php	2026-12-17 19:32:08.628181404 +0100
+@@ -2,7 +2,8 @@
+ // Listado detallado: cada lectura con la persona ya resuelta (cruzando por
+ // rfid + la asignacion vigente en ese momento, para que una lectura vieja
+ // no quede mal atribuida si la pulsera se reasigno despues a otra persona).
+-$titles = ['Fecha', 'Hora', 'Nodo', 'Nombre', 'Apellidos'];
++// La primera va vacía: el panel la reserva para el «+» de las tablas en móvil y no se ve.
++$titles = ['', 'Fecha', 'Hora', 'Nodo', 'Nombre', 'Apellidos'];
+ ?>
+ <thead>
+   <tr>
+@@ -34,6 +35,7 @@
+ 
+   $sql = "SELECT
+       l.idNodo,
++      l.fecha_evento,
+       DATE_FORMAT(l.fecha_evento, '%d/%m/%Y') AS fechaConvert,
+       DATE_FORMAT(l.fecha_evento, '%H:%i:%s') AS hora,
+       a.nombre,
+@@ -54,7 +56,8 @@
+   if (count($rows) > 0) {
+     foreach ($rows as $row) : ?>
+       <tr>
+-        <td><?= $row['fechaConvert'] ?></td>
++        <td></td>
++        <td data-order="<?= $row['fecha_evento'] ?>"><?= $row['fechaConvert'] ?></td>
+         <td><?= $row['hora'] ?></td>
+         <td><?= nodoConMapa(nombreDeNodo((int)$row['idNodo'], $nodosPorId), $mapaNodos) ?></td>
+         <td><?= $row['nombre'] ? htmlspecialchars($row['nombre']) : '<span class="text-danger">(sin asignar)</span>' ?></td>
+diff -ru a/views/partials/safey/table_list_nodos.php b/views/partials/safey/table_list_nodos.php
+--- a/views/partials/safey/table_list_nodos.php	2026-11-13 09:47:50.112085500 +0100
++++ b/views/partials/safey/table_list_nodos.php	2026-12-17 19:32:08.628181404 +0100
+@@ -12,6 +12,8 @@
+ 
+ // Variable configurable para el límite de minutos sin señal
+ $minutosLimiteConexion = 5;
++// Traking (39): sus placas dan señal cada 15 min, no cada pocos segundos
++$minutosLimitePorServicio = [39 => 35];
+ ?>
+ <thead>
+   <tr>
+@@ -66,7 +68,7 @@
+           // Calculamos la diferencia en minutos entre el último envío y este momento
+           $diferenciaMinutos = ($ahora->getTimestamp() - $fechaRecibido->getTimestamp()) / 60;
+ 
+-          if ($diferenciaMinutos > $minutosLimiteConexion) {
++          if ($diferenciaMinutos > ($minutosLimitePorServicio[(int)$row['idService']] ?? $minutosLimiteConexion)) {
+             $estaOffline = true;
+           }
+         } else {

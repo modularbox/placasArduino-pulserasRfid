@@ -1,0 +1,14 @@
+# Este repositorio es solo de las pulseras RFID
+albergue/
+pruebas lectores qrs/
+
+# Claves: nunca al repositorio
+arduino_secrets.h
+.env
+.env.*
+preview_local_config.php
+
+# Dependencias y restos de compilacion
+node_modules/
+__pycache__/
+*.pyc

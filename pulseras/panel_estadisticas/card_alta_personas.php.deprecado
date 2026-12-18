@@ -1,0 +1,257 @@
+<?php
+/**
+ * Asignación de pulseras (RFID) a personas ya existentes, y gestión de
+ * las asignaciones activas - todo desde el panel, sin tocar la base de
+ * datos a mano.
+ *
+ * CAMBIO (agosto 2026): las personas ya NO se dan de alta aqui. Ahora
+ * viven en `safey_accesos` (tabla legacy compartida con otros servicios:
+ * Gym, Padel, Piscina...) y se crean en el sistema Safey ya existente.
+ * Este panel se limita a buscar entre esas personas (via la API, filtro
+ * por idusuario para no mezclar con las de otros servicios) y asignarles
+ * o quitarles una pulsera.
+ *
+ * Las mutaciones (asignar/quitar) van por fetch() contra la API en
+ * server_panel (server_panel_pulseras_panel.ts, entregado aparte - hay
+ * que copiarlo a server_panel/src/routes/pulseras_panel.ts y montarlo en
+ * server.ts). El motivo: este archivo se incluye dentro de la plantilla
+ * general del panel, que ya manda cabeceras HTTP antes de llegar aqui -
+ * un header("Location: ...") aqui llega demasiado tarde y da el error
+ * "headers already sent". La API evita el problema por completo (no hace
+ * falta redirigir nada, solo refrescar la pagina tras la respuesta).
+ *
+ * Este PHP solo hace SELECT (lectura) para pintar la pantalla - eso sigue
+ * igual, consulta directa a $db, sin pasar por la API para nada de eso.
+ * La busqueda de personas SI pasa por la API (GET /personas/buscar),
+ * porque safey_accesos es una tabla compartida y grande - no se puede
+ * precargar entera aqui como antes. Se filtra por idusuario = $idUser
+ * (variable de entorno del panel, ya disponible aqui igual que $nameUser)
+ * para no mezclar con las personas de otros servicios (gym, padel...) -
+ * se manda como query param en el fetch porque el filtro real ocurre en
+ * server_panel, que no tiene acceso a las variables de este PHP.
+ *
+ * @var int $idUser
+ */
+
+// Asignaciones activas ahora mismo (fecha_hasta IS NULL), con la persona
+// ya resuelta desde safey_accesos.
+$asignacionesActivas = $db->query("SELECT
+    asg.id_persona, asg.llavepinserial, asg.fecha_desde,
+    p.nombre, p.apellidos
+  FROM rfid_pulseras_asignaciones asg
+  JOIN safey_accesos p ON p.id = asg.id_persona
+  WHERE asg.fecha_hasta IS NULL
+  ORDER BY p.nombre;");
+
+// Ultimas lecturas SIN asignar (para poder asignarlas con un clic, sin
+// tener que copiar el rfid a mano desde ningun sitio)
+$sinAsignar = $db->query("SELECT l.rfid, l.placa AS nodo, l.fecha_evento
+  FROM rfid_pulseras_lecturas l
+  LEFT JOIN rfid_pulseras_asignaciones asg
+    ON asg.llavepinserial = l.rfid
+    AND l.fecha_evento >= asg.fecha_desde
+    AND (asg.fecha_hasta IS NULL OR l.fecha_evento < asg.fecha_hasta)
+  WHERE asg.id IS NULL AND l.rfid <> 'HEARTBEAT'
+  ORDER BY l.fecha_evento DESC
+  LIMIT 15;");
+// Quedarnos solo con el rfid mas reciente de cada uno (evitar duplicados
+// en la lista si la misma pulsera sin asignar se ha leido varias veces)
+$sinAsignarUnicos = [];
+foreach ($sinAsignar as $row) {
+  if (!isset($sinAsignarUnicos[$row['rfid']])) {
+    $sinAsignarUnicos[$row['rfid']] = $row;
+  }
+}
+?>
+<script>
+  const storeAltaPersonas = {
+    rfidSeleccionado: '',
+    enviando: false,
+    buscando: false,
+    textoBusqueda: '',
+    resultadosBusqueda: [],
+    personaSeleccionada: null, // {id, nombre, apellidos}
+    timeoutBusqueda: null,
+    idUser: <?= (int)$idUser ?>,
+
+    // Base de la API en server_panel - IMPORTANTE: es un dominio distinto
+    // (panel2.modularbox.com) al del panel visual (panel.modularbox.com),
+    // por eso hace falta la URL completa, no una ruta relativa.
+    apiBase: 'https://panel2.modularbox.com/pulseras-panel',
+
+    seleccionarRfid(rfid) {
+      this.rfidSeleccionado = rfid;
+      document.getElementById('input-rfid-asignar').value = rfid;
+    },
+
+    onBuscarInput() {
+      clearTimeout(this.timeoutBusqueda);
+      this.personaSeleccionada = null;
+      if (this.textoBusqueda.trim().length < 2) {
+        this.resultadosBusqueda = [];
+        return;
+      }
+      this.timeoutBusqueda = setTimeout(() => this.buscarPersonas(), 300);
+    },
+
+    async buscarPersonas() {
+      this.buscando = true;
+      try {
+        const resp = await fetch(this.apiBase + '/personas/buscar?q=' + encodeURIComponent(this.textoBusqueda) + '&idUser=' + this.idUser);
+        const data = await resp.json().catch(() => ({personas: []}));
+        this.resultadosBusqueda = data.personas || [];
+      } catch (err) {
+        this.resultadosBusqueda = [];
+      } finally {
+        this.buscando = false;
+      }
+    },
+
+    elegirPersona(persona) {
+      this.personaSeleccionada = persona;
+      this.resultadosBusqueda = [];
+      this.textoBusqueda = `${persona.nombre} ${persona.apellidos || ''}`.trim();
+    },
+
+    async llamarApi(ruta, datos) {
+      this.enviando = true;
+      try {
+        const resp = await fetch(this.apiBase + ruta, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(datos)
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          alert(data.error || 'Error desconocido (' + resp.status + ')');
+          this.enviando = false;
+          return;
+        }
+        window.location.reload(); // recarga simple para ver los datos actualizados
+      } catch (err) {
+        alert('Error de red al conectar con el servidor: ' + err.message);
+        this.enviando = false;
+      }
+    },
+
+    async asignarPulsera(evento) {
+      const f = evento.target;
+      if (!this.personaSeleccionada || !f.rfid.value) {
+        alert('Falta elegir persona (buscala arriba) o rfid.');
+        return;
+      }
+      await this.llamarApi('/personas/asignar-rfid', {
+        idPersona: this.personaSeleccionada.id,
+        rfid: f.rfid.value
+      });
+    },
+
+    async quitarPulsera(idPersona) {
+      if (!confirm('¿Quitar la pulsera a esta persona?')) return;
+      await this.llamarApi('/personas/quitar-rfid', { idPersona });
+    }
+  };
+</script>
+
+<div class="card card-custom gutter-b" data-card="true" x-data="storeAltaPersonas">
+  <div class="card-header">
+    <div class="card-title">
+      <h3 class="card-title align-items-start flex-column">
+        <span class="card-label font-weight-bolder text-dark">Asignación de Pulseras</span>
+        <span class="text-muted mt-3 font-weight-bold font-size-sm">Buscar una persona ya existente y asignarle su pulsera RFID</span>
+      </h3>
+    </div>
+  </div>
+  <div class="card-body">
+
+    <div class="row">
+      <!-- Columna izquierda: buscar persona -->
+      <div class="col-md-4">
+        <h5 class="font-weight-bolder text-dark mb-3">Buscar persona</h5>
+        <div class="form-group position-relative">
+          <label>Nombre, apellidos o DNI</label>
+          <input type="text" class="form-control" placeholder="Escribe para buscar..."
+            x-model="textoBusqueda" @input="onBuscarInput()">
+          <div class="text-muted small mt-1" x-show="buscando">Buscando...</div>
+          <div class="list-group position-absolute w-100" style="z-index: 10;" x-show="resultadosBusqueda.length > 0">
+            <template x-for="persona in resultadosBusqueda" :key="persona.id">
+              <a href="#" class="list-group-item list-group-item-action"
+                @click.prevent="elegirPersona(persona)"
+                x-text="persona.nombre + ' ' + (persona.apellidos || '') + (persona.dni ? ' - ' + persona.dni : '')"></a>
+            </template>
+          </div>
+        </div>
+        <div class="alert alert-light-primary" x-show="personaSeleccionada" x-cloak>
+          Persona elegida: <strong x-text="personaSeleccionada && (personaSeleccionada.nombre + ' ' + (personaSeleccionada.apellidos || ''))"></strong>
+        </div>
+      </div>
+
+      <!-- Columna derecha: asignar pulsera -->
+      <div class="col-md-8">
+        <h5 class="font-weight-bolder text-dark mb-3">Asignar pulsera</h5>
+
+        <div class="mb-3">
+          <label class="font-weight-bold">Últimas lecturas sin asignar (clic para usar):</label>
+          <?php if (empty($sinAsignarUnicos)): ?>
+            <div class="text-muted">No hay ninguna lectura pendiente de asignar. Pasa la pulsera nueva por un lector primero.</div>
+          <?php else: ?>
+            <div class="d-flex flex-wrap">
+              <?php foreach ($sinAsignarUnicos as $row) : ?>
+                <button type="button" class="btn btn-sm btn-outline-warning m-1"
+                  @click="seleccionarRfid('<?= htmlspecialchars($row['rfid'], ENT_QUOTES) ?>')">
+                  <?= htmlspecialchars($row['rfid']) ?>
+                  <br><small><?= htmlspecialchars($row['nodo']) ?> - <?= $row['fecha_evento'] ?></small>
+                </button>
+              <?php endforeach; ?>
+            </div>
+          <?php endif; ?>
+        </div>
+
+        <form @submit.prevent="asignarPulsera($event)">
+          <div class="row">
+            <div class="col-md-10 form-group">
+              <label>Código RFID</label>
+              <input type="text" name="rfid" id="input-rfid-asignar" class="form-control" x-model="rfidSeleccionado" required>
+            </div>
+            <div class="col-md-2 form-group d-flex align-items-end">
+              <button type="submit" class="btn btn-success w-100" :disabled="enviando || !personaSeleccionada">Asignar</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <hr>
+
+    <h5 class="font-weight-bolder text-dark mb-3">Asignaciones activas</h5>
+    <div class="table-responsive">
+      <table class="table table-head-custom table-vertical-center">
+        <thead>
+          <tr>
+            <th>Nombre</th>
+            <th>Apellidos</th>
+            <th>Pulsera actual</th>
+            <th>Desde</th>
+            <th>Acciones</th>
+          </tr>
+        </thead>
+        <tbody>
+          <?php if (empty($asignacionesActivas)): ?>
+            <tr><td colspan="5" class="text-muted">Todavía no hay ninguna pulsera asignada.</td></tr>
+          <?php endif; ?>
+          <?php foreach ($asignacionesActivas as $a) : ?>
+            <tr>
+              <td><?= htmlspecialchars($a['nombre']) ?></td>
+              <td><?= htmlspecialchars($a['apellidos'] ?? '-') ?></td>
+              <td><?= htmlspecialchars($a['llavepinserial']) ?></td>
+              <td><?= $a['fecha_desde'] ?></td>
+              <td>
+                <button type="button" class="btn btn-sm btn-light-danger" @click="quitarPulsera(<?= (int)$a['id_persona'] ?>)" :disabled="enviando">Quitar pulsera</button>
+              </td>
+            </tr>
+          <?php endforeach; ?>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>

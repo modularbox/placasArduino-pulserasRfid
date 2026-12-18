@@ -1,0 +1,10 @@
+{
+  "name": "pulseras-bridge",
+  "version": "1.0.0",
+  "description": "Recibe por TCP los bytes crudos que reenvia el modulo DTWONDER desde el lector RS485, interpreta la trama del RFID y hace POST a la API",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {}
+}

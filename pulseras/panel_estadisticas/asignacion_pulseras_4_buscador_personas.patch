@@ -1,0 +1,107 @@
+diff --git a/views/partials/pulseras/card_alta_personas.php b/views/partials/pulseras/card_alta_personas.php
+index 1f88fc5..78d4ed8 100755
+--- a/views/partials/pulseras/card_alta_personas.php
++++ b/views/partials/pulseras/card_alta_personas.php
+@@ -35,21 +35,13 @@ $filter = [
+       const columnas = [...document.querySelectorAll(`#${idTabla} thead th`)];
+       const buscarColumna = (nombre) => columnas.findIndex((th) => th.dataset.columna === nombre);
+       loadTable(idTabla, columnas.map(() => null), [buscarColumna('nombre'), 'asc'], 50, true);
++      $(`#${idTabla}`).DataTable().settings()[0].oLanguage.sZeroRecords = 'Esta persona no tiene ninguna pulsera asignada';
++    },
+ 
+-      // Buscador propio: todos los códigos de pulsera llevan «001», «010», «014»... dentro, así que
+-      // un número de hasta 3 cifras se busca solo en el precinto; lo demás, en toda la fila y sin acentos.
+-      const tabla = $(`#${idTabla}`).DataTable();
+-      const precinto = tabla.column(buscarColumna('precinto'));
+-      $(`#buscador${idTabla}`).off('keyup input').on('input', function() {
+-        const texto = this.value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+-        if (/^\d{1,3}$/.test(texto)) {
+-          tabla.search('');
+-          precinto.search(`^(0*${parseInt(texto, 10)}|${texto}\\d*)$`, true, false).draw();
+-        } else {
+-          precinto.search('');
+-          tabla.search(texto).draw();
+-        }
+-      });
++    // La primera columna (vacía) lleva el id de la persona en data-search
++    buscarPersona(idPersona) {
++      $('#table_asignacion_pulseras').DataTable().column(0)
++        .search(idPersona ? `^persona${idPersona}$` : '', true, false).draw();
+     },
+ 
+     async recargar() {
+@@ -117,7 +109,7 @@ $filter = [
+ <style>
+   /* Vacio, el tema pone a bootstrap-select un padding menor con !important
+      y el desplegable queda 5px mas bajo que el boton Asignar */
+-  #contenido_asignacion_pulseras .bootstrap-select > .dropdown-toggle.bs-placeholder.btn {
++  #contenido_asignacion_pulseras form .bootstrap-select > .dropdown-toggle.bs-placeholder.btn {
+     padding: 0.65rem 1rem !important;
+   }
+ </style>
+diff --git a/views/partials/pulseras/contenido_asignacion_pulseras.php b/views/partials/pulseras/contenido_asignacion_pulseras.php
+index 452a204..5111cc1 100644
+--- a/views/partials/pulseras/contenido_asignacion_pulseras.php
++++ b/views/partials/pulseras/contenido_asignacion_pulseras.php
+@@ -45,6 +45,12 @@ $personas = $db->query("SELECT p.id, p.nombre, p.apellidos, p.dni
+   FROM safey_accesos p
+   WHERE p.borrado = 'n' AND p.guardado = 's' AND p.idusuario = $idUser
+   ORDER BY p.nombre, p.apellidos;");
++
++// Buscador: las personas del usuario y, si alguna de la tabla ya está borrada, también
++$personasBuscador = array_map($nombreCompleto, array_column($personas, null, 'id'));
++foreach ($asignacionesActivas as $a) {
++  $personasBuscador[$a['id_persona']] ??= $nombreCompleto($a);
++}
+ ?>
+ 
+ <form @submit.prevent="asignarPulsera()">
+@@ -88,18 +94,18 @@ $personas = $db->query("SELECT p.id, p.nombre, p.apellidos, p.dni
+ 
+ <hr>
+ 
+-<div class="row align-items-end mb-2">
+-  <div class="col-12 col-md-6 col-lg-8 my-2">
+-    <h5 class="font-weight-bolder text-dark mb-0">Asignaciones activas</h5>
+-  </div>
++<h5 class="font-weight-bolder text-dark mt-6 mb-4">Asignaciones activas</h5>
++<div class="bg-light-primary px-3 rounded-xl border border-light row align-items-end">
+   <div class="col-12 col-md-6 col-lg-4 my-2">
+     <label class="font-weight-bolder text-dark-75 mb-1">Buscador:</label>
+-    <div class="input-icon">
+-      <input type="search" class="form-control form-control-sm" placeholder="Persona o nº de precinto..." id="buscadortable_asignacion_pulseras" />
+-      <span>
+-        <i class="flaticon2-search-1 text-muted"></i>
+-      </span>
+-    </div>
++    <select class="form-control border-0 shadow-sm selectpicker" id="persona_asignacion_pulseras" autocomplete="off" data-size="8"
++      data-live-search="true" data-live-search-normalize="true" data-none-results-text="Ninguna persona con {0}"
++      @change="buscarPersona($event.target.value)">
++      <option value="">Todas (escribe o elige una persona...)</option>
++      <?php foreach ($personasBuscador as $idPersona => $nombrePersona) : ?>
++        <option value="<?= (int)$idPersona ?>" <?= isset($precintoPorPersona[$idPersona]) ? 'data-subtext="(' . $precintoPorPersona[$idPersona] . ')"' : '' ?>><?= $e($nombrePersona) ?></option>
++      <?php endforeach; ?>
++    </select>
+   </div>
+ </div>
+ <div class="table-responsive">
+@@ -127,13 +133,13 @@ $personas = $db->query("SELECT p.id, p.nombre, p.apellidos, p.dni
+         $desde = date('d/m/Y H:i', strtotime($a['fecha_desde']));
+       ?>
+         <tr>
+-          <td></td>
+-          <td data-order="<?= $e(textoBuscable($a['nombre'])) ?>" data-search="<?= $e(textoBuscable($a['nombre'])) ?>"><?= $e($a['nombre']) ?></td>
+-          <td data-order="<?= $e(textoBuscable($a['apellidos'])) ?>" data-search="<?= $e(textoBuscable($a['apellidos'])) ?>"><?= $e($a['apellidos'] ?? '-') ?></td>
+-          <td class="font-weight-bolder" data-order="<?= (int)($a['numero_precinto'] ?? 99999) ?>" data-search="<?= $precinto ?>"><?= $precinto ?></td>
++          <td data-search="persona<?= (int)$a['id_persona'] ?>"></td>
++          <td data-order="<?= $e(textoBuscable($a['nombre'])) ?>"><?= $e($a['nombre']) ?></td>
++          <td data-order="<?= $e(textoBuscable($a['apellidos'])) ?>"><?= $e($a['apellidos'] ?? '-') ?></td>
++          <td class="font-weight-bolder" data-order="<?= (int)($a['numero_precinto'] ?? 99999) ?>"><?= $precinto ?></td>
+           <td><?= $e($a['llavepinserial']) ?></td>
+-          <td data-order="<?= $e($a['fecha_desde']) ?>" data-search="<?= $desde ?>"><?= $desde ?></td>
+-          <td data-search="">
++          <td data-order="<?= $e($a['fecha_desde']) ?>"><?= $desde ?></td>
++          <td>
+             <button type="button" class="btn btn-sm btn-light-danger" @click="quitarPulsera(<?= (int)$a['id_persona'] ?>)" :disabled="enviando">Quitar pulsera</button>
+           </td>
+         </tr>
